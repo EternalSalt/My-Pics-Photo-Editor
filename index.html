@@ -144,6 +144,8 @@ details.tool{padding:9px 0}
 .wsprev{position:relative}
 #rbov{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none}
 #gsimg.brush{cursor:crosshair;touch-action:none}
+#gsmodal .ws{width:min(1200px,100%);grid-template-columns:minmax(0,1.9fr) minmax(300px,1fr)}
+#gsmodal .ws img{max-height:74vh}
 .bfov{position:absolute;left:18px;top:18px;width:calc(100% - 36px);height:calc(100% - 36px);pointer-events:none;z-index:1}
 .phead .link{display:inline-flex;align-items:center;gap:5px}
 .link.danger{color:#e5484d}
@@ -416,12 +418,13 @@ body{padding-top:38px}
    <select class="txt" id="gsmeth"><option value="auto">Automatic</option><option value="any">Any background</option><option value="screen">Green or blue screen</option></select>
 
    <div id="gsany">
-    <label class="sl"><span>How much to remove<b id="v_rbs">50</b></span><input type="range" id="rbs" min="0" max="100" value="50"></label>
+    <label class="sl"><span>Remove more or less<b id="v_rbs">50</b></span><input type="range" id="rbs" min="0" max="100" value="50"></label>
     <label class="sl"><span>Soft edges and hair<b id="v_rbb">50</b></span><input type="range" id="rbb" min="0" max="100" value="50"></label>
-    <div class="hint" style="margin-bottom:6px">Fix mistakes by painting on the photo.</div>
-    <div class="seg" style="margin-bottom:8px"><button class="btn" id="rbkeep" title="Paint over parts of the person that were removed">Keep</button><button class="btn" id="rbrem" title="Paint over background that was left behind">Remove</button></div>
-    <label class="sl"><span>Brush size<b id="v_rbsz">4</b></span><input type="range" id="rbsz" min="1" max="15" value="4"></label>
-    <div class="seg" style="margin-bottom:10px"><button class="btn" id="rbundo">Undo stroke</button><button class="btn" id="rbclr">Clear brushes</button></div>
+    <div class="row"><label for="rbauto" title="Turn this off if the person is not in the middle of the photo">Start with an automatic guess</label><input type="checkbox" id="rbauto" checked></div>
+    <div class="hint" id="rbhint" style="margin-bottom:6px;font-weight:600"></div>
+    <div class="seg" style="margin-bottom:8px"><button class="btn" id="rbkeep" title="Paint a few strokes on the person (hair, face, clothes)">Person</button><button class="btn" id="rbrem" title="Paint a few strokes on the background">Background</button><button class="btn" id="rbbox" title="Optional: drag a box around the person. Everything outside it counts as background.">Box</button></div>
+    <label class="sl"><span>Brush size<b id="v_rbsz">3</b></span><input type="range" id="rbsz" min="1" max="15" value="3"></label>
+    <div class="seg" style="margin-bottom:10px"><button class="btn" id="rbundo">Undo stroke</button><button class="btn" id="rbclr">Start over</button></div>
    </div>
 
    <div id="gsscr">
@@ -915,7 +918,7 @@ $('#scene').onchange=e=>{
 };
 /* ===== green screen ===== */
 const GSKEY='mypics.greenscreen.v1',GSD={bgm:'image',bgc:'#ffffff',fit:'cover',sel:-1};
-const KDEF={cols:['#00b140'],tol:40,soft:30,spill:60,edge:1,method:'auto',rs:50,rb:50,strokes:[]};
+const KDEF={cols:['#00b140'],tol:40,soft:30,spill:60,edge:1,method:'auto',rs:50,rb:50,strokes:[],box:null,auto:true};
 const kdef=p=>p&&p.bgi&&p.bgi.screen&&p.bgi.cols&&p.bgi.cols.length?{...KDEF,cols:p.bgi.cols}:KDEF;
 const BTD={z:1,x:0,y:0,f:0,bl:0,br:0};
 const GS={...GSD,bgs:[],bgt:[],img:null};
@@ -1088,7 +1091,7 @@ function gsAddFiles(files){
 function openGS(){
  if(!photos.length){toast('Open a photo first.');return}
  cur.gs=true;$('#gson').checked=true;pickMode=false;gsView='result';$('#gsimg').classList.remove('pickon');
- syncGS();$('#gsmodal').hidden=false;if(rbNeeds(cur))rbRecalc();else{schedule();gsRender()}
+ syncGS();$('#gsmodal').hidden=false;if(rbMethod(cur)==='any'&&!rbBrush)rbBrush='k';syncRB();if(rbNeeds(cur))rbRecalc();else{schedule();gsRender()}
 }
 $('#gsopen').onclick=openGS;
 $('#gsdone').onclick=()=>{pickMode=false;$('#gsimg').classList.remove('pickon');$('#gsmodal').hidden=true;schedule()};
@@ -1595,12 +1598,80 @@ function comps(mask,w,h){
  }
  return{lab,areas,nl};
 }
-const segSig=p=>{const k=p.gk||kdef(p);return[k.rs,k.rb,k.edge,JSON.stringify(k.strokes||[])].join('|')};
+const segSig=p=>{const k=p.gk||kdef(p);return[k.rs,k.rb,k.auto!==false,JSON.stringify(k.box||0),JSON.stringify(k.strokes||[])].join('|')};
 const rbNeeds=p=>rbMethod(p)==='any'&&!(p.sg&&p.sg.sig===segSig(p));
 function segFor(p){if(!(p.sg&&p.sg.sig===segSig(p)))p.sg=computeSeg(p);return p.sg}
+function guided(I,p,w,h,r,eps){
+ const n=w*h,box=a=>{const t=new Float32Array(n),o=new Float32Array(n);boxPass(a,t,w,h,r,true);boxPass(t,o,w,h,r,false);return o};
+ const mI=box(I),mp=box(p),Ip=new Float32Array(n),II=new Float32Array(n);
+ for(let j=0;j<n;j++){Ip[j]=I[j]*p[j];II[j]=I[j]*I[j]}
+ const mIp=box(Ip),mII=box(II),a=new Float32Array(n),b=new Float32Array(n);
+ for(let j=0;j<n;j++){const v=mII[j]-mI[j]*mI[j],c=mIp[j]-mI[j]*mp[j];a[j]=c/(v+eps);b[j]=mp[j]-a[j]*mI[j]}
+ return{a:box(a),b:box(b)};
+}
+function shrink(m,w,h,r){
+ const n=w*h,f=new Float32Array(n);for(let j=0;j<n;j++)f[j]=m[j];
+ const s=gblur(f,w,h,r*.7+.4),o=new Uint8Array(n);for(let j=0;j<n;j++)o[j]=s[j]>.97?1:0;return o;
+}
+function cleanMask(m,keepM,w,h){
+ const n=w*h;let c=comps(m,w,h),big=Math.max(0,...c.areas.slice(1));
+ const keepL=new Uint8Array(c.nl+1);
+ for(let l=1;l<=c.nl;l++)if(c.areas[l]>=Math.max(.004*n,.2*big))keepL[l]=1;
+ for(let j=0;j<n;j++)if(keepM[j]&&c.lab[j])keepL[c.lab[j]]=1;
+ const o=new Uint8Array(n),inv=new Uint8Array(n);
+ for(let j=0;j<n;j++){o[j]=(m[j]&&keepL[c.lab[j]])?1:0;inv[j]=o[j]?0:1}
+ c=comps(inv,w,h);
+ const touch=new Uint8Array(c.nl+1);
+ for(let x=0;x<w;x++){touch[c.lab[x]]=1;touch[c.lab[(h-1)*w+x]]=1}
+ for(let y=0;y<h;y++){touch[c.lab[y*w]]=1;touch[c.lab[y*w+w-1]]=1}
+ for(let j=0;j<n;j++)if(inv[j]&&!touch[c.lab[j]]&&c.areas[c.lab[j]]<.01*n)o[j]=1;
+ return o;
+}
+function localColor(sure,R,G,B,w,h,s1){
+ const n=w*h,wt=new Float32Array(n),r=new Float32Array(n),g=new Float32Array(n),b=new Float32Array(n);
+ for(let j=0;j<n;j++)if(sure[j]){wt[j]=1;r[j]=R[j];g[j]=G[j];b[j]=B[j]}
+ const W1=gblur(wt,w,h,s1),R1=gblur(r,w,h,s1),G1=gblur(g,w,h,s1),B1=gblur(b,w,h,s1),W2=gblur(wt,w,h,s1*3),R2=gblur(r,w,h,s1*3),G2=gblur(g,w,h,s1*3),B2=gblur(b,w,h,s1*3);
+ const o=[new Float32Array(n),new Float32Array(n),new Float32Array(n)];
+ for(let j=0;j<n;j++){
+  const t=Math.min(1,W1[j]/.05),a1=W1[j]>1e-5?1/W1[j]:0,a2=W2[j]>1e-5?1/W2[j]:0;
+  o[0][j]=t*R1[j]*a1+(1-t)*(a2?R2[j]*a2:128);o[1][j]=t*G1[j]*a1+(1-t)*(a2?G2[j]*a2:128);o[2][j]=t*B1[j]*a1+(1-t)*(a2?B2[j]*a2:128);
+ }
+ return o;
+}
+/* distance from the painted seeds, where crossing an edge costs a lot, so each side of an outline is claimed by the seed on its own side */
+function geoDist(seed,L,A,Bb,w,h){
+ const n=w*h,D=new Float32Array(n).fill(1e9),g=1/16;
+ for(let j=0;j<n;j++)if(seed[j])D[j]=0;
+ const cost=(p,q,len)=>{const a=L[p]-L[q],b=A[p]-A[q],c=Bb[p]-Bb[q];return len*(1+(a*a+b*b+c*c)*g)};
+ for(let it=0;it<4;it++){
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+   const j=y*w+x;let d=D[j],v;
+   if(x>0){v=D[j-1]+cost(j,j-1,1);if(v<d)d=v}
+   if(y>0){
+    v=D[j-w]+cost(j,j-w,1);if(v<d)d=v;
+    if(x>0){v=D[j-w-1]+cost(j,j-w-1,1.414);if(v<d)d=v}
+    if(x<w-1){v=D[j-w+1]+cost(j,j-w+1,1.414);if(v<d)d=v}
+   }
+   D[j]=d;
+  }
+  for(let y=h-1;y>=0;y--)for(let x=w-1;x>=0;x--){
+   const j=y*w+x;let d=D[j],v;
+   if(x<w-1){v=D[j+1]+cost(j,j+1,1);if(v<d)d=v}
+   if(y<h-1){
+    v=D[j+w]+cost(j,j+w,1);if(v<d)d=v;
+    if(x<w-1){v=D[j+w+1]+cost(j,j+w+1,1.414);if(v<d)d=v}
+    if(x>0){v=D[j+w-1]+cost(j,j+w-1,1.414);if(v<d)d=v}
+   }
+   D[j]=d;
+  }
+ }
+ return D;
+}
+/* Finds the person from a few painted strokes (and an optional box): every pixel joins the person or the background, whichever it is closer to without crossing a strong edge. */
 function computeSeg(p){
- const k=p.gk||kdef(p),S=p.sgSrc||(p.sgSrc=makeSrc(p.img,480)),{w,h,L,A,b:Bb,R,G,B}=S,n=w*h,bc=borderClusters(S);
- const keepM=new Uint8Array(n),remM=new Uint8Array(n);
+ const k=p.gk||kdef(p),S=p.sgSrc||(p.sgSrc=makeSrc(p.img,360)),{w,h,L,A,b:Bb,R,G,B}=S,n=w*h;
+ const bx=k.box||[.03,.02,.97,.98],X0=Math.max(0,Math.floor(bx[0]*w)),Y0=Math.max(0,Math.floor(bx[1]*h)),X1=Math.min(w,Math.ceil(bx[2]*w)),Y1=Math.min(h,Math.ceil(bx[3]*h));
+ const keepM=new Uint8Array(n),remM=new Uint8Array(n),gray=new Float32Array(n);
  for(const s of(k.strokes||[])){
   const m=s.t==='k'?keepM:remM,rad=Math.max(1,s.r*w),ps=s.p.map(q=>[q[0]*w,q[1]*h]);
   const stamp=(cx,cy)=>{for(let y=Math.max(0,Math.floor(cy-rad));y<=Math.min(h-1,Math.ceil(cy+rad));y++)for(let x=Math.max(0,Math.floor(cx-rad));x<=Math.min(w-1,Math.ceil(cx+rad));x++)if((x-cx)*(x-cx)+(y-cy)*(y-cy)<=rad*rad)m[y*w+x]=1};
@@ -1610,82 +1681,43 @@ function computeSeg(p){
    for(let t=1;t<=st;t++)stamp(a[0]+(q[0]-a[0])*t/st,a[1]+(q[1]-a[1])*t/st);
   });
  }
- const models=[];
- for(const c of bc.list)if((c.share>=.10&&c.edges>=2)||c.share>=.30||c===bc.list[0])models.push({mu:c.mu,rad:Math.max(5,2*c.sp)});
- const rp=[];for(let j=0;j<n;j++)if(remM[j])rp.push(L[j],A[j],Bb[j]);
- if(rp.length>=24){const km=kmeans(new Float32Array(rp),3,2,6);for(let c=0;c<km.k;c++)if(km.cnt[c]>=8)models.push({mu:[km.C[c*3],km.C[c*3+1],km.C[c*3+2]],rad:Math.max(5,2*km.sp[c])})}
- if(!models.length)models.push({mu:[50,0,0],rad:1});
- const sc=.6+k.rs/100*1.2,dB=new Float32Array(n);
- for(let j=0;j<n;j++){let m=1e9;for(const q of models){const a=L[j]-q.mu[0],b=A[j]-q.mu[1],c=Bb[j]-q.mu[2],d=Math.sqrt(a*a+b*b+c*c)/(q.rad*sc);if(d<m)m=d}dB[j]=m}
- const dS=gblur(dB,w,h,1),bgc=new Uint8Array(n);
- for(let j=0;j<n;j++)bgc[j]=((dS[j]<1&&!keepM[j])||remM[j])?1:0;
- const conn=new Uint8Array(n),st=[],push=j=>{if(bgc[j]&&!conn[j]){conn[j]=1;st.push(j)}};
- for(let x=0;x<w;x++){push(x);push((h-1)*w+x)}
- for(let y=0;y<h;y++){push(y*w);push(y*w+w-1)}
- for(let j=0;j<n;j++)if(remM[j])push(j);
- while(st.length){const j=st.pop(),x=j%w,y=(j/w)|0;if(x>0)push(j-1);if(x<w-1)push(j+1);if(y>0)push(j-w);if(y<h-1)push(j+w)}
- const fg=new Uint8Array(n);for(let j=0;j<n;j++)fg[j]=conn[j]?0:1;
- { // drop small stray bits, keep the main subject(s)
-  const c=comps(fg,w,h),big=Math.max(0,...c.areas.slice(1)),keepL=new Uint8Array(c.nl+1);
-  for(let l=1;l<=c.nl;l++)if(c.areas[l]>=Math.max(.004*n,.06*big))keepL[l]=1;
-  for(let j=0;j<n;j++)if(keepM[j]&&c.lab[j])keepL[c.lab[j]]=1;
-  for(let j=0;j<n;j++)if(fg[j]&&!keepL[c.lab[j]])fg[j]=0;
+ const bgS=new Uint8Array(n),fgS=new Uint8Array(n);
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++){const j=y*w+x;if(x<X0||x>=X1||y<Y0||y>=Y1)bgS[j]=1}
+ for(let j=0;j<n;j++)if(remM[j])bgS[j]=1;
+ if(k.auto!==false){ // an automatic guess: a strip down the middle of the box is the person (anything painted as background wins)
+  const cx=(X0+X1)/2,hw=(X1-X0)*.05,ya=Y0+(Y1-Y0)*.08,yb=Y1-(Y1-Y0)*.04;
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++)if(Math.abs(x-cx)<=hw&&y>=ya&&y<=yb&&!remM[y*w+x])fgS[y*w+x]=1;
  }
- { // large background-colored gaps inside the picture (between an arm and the body, for example)
-  const gap=new Uint8Array(n);for(let j=0;j<n;j++)gap[j]=(fg[j]&&bgc[j]&&!keepM[j])?1:0;
-  const c=comps(gap,w,h);
-  for(let j=0;j<n;j++)if(gap[j]&&c.areas[c.lab[j]]>=.006*n)fg[j]=0;
- }
- for(let j=0;j<n;j++)if(keepM[j])fg[j]=1;
- let F=new Float32Array(n);for(let j=0;j<n;j++)F[j]=fg[j];
- let sm=gblur(F,w,h,1.3);for(let j=0;j<n;j++)F[j]=sm[j]>.5?1:0;
- const shr=k.edge*w/700;
- if(shr>.2){sm=gblur(F,w,h,shr*.7+.3);for(let j=0;j<n;j++)F[j]=sm[j]>.5+Math.min(.42,shr*.12)?1:0}
- for(let j=0;j<n;j++)if(keepM[j])F[j]=1;
- const rb=1+k.rb/100*6,Fi=new Float32Array(n);for(let j=0;j<n;j++)Fi[j]=1-F[j];
- const eF=gblur(F,w,h,rb*.6+.4),eB=gblur(Fi,w,h,rb*.6+.4),sureF=new Uint8Array(n),sureB=new Uint8Array(n),bd=new Float32Array(n);
- for(let j=0;j<n;j++){sureF[j]=eF[j]>.985?1:0;sureB[j]=eB[j]>.985?1:0;bd[j]=(sureF[j]||sureB[j])?0:1}
- const M=gblur(F,w,h,.9),Bd=gblur(bd,w,h,.7),s1=Math.max(3,rb*1.8),local=(sure)=>{
-  const wt=new Float32Array(n),r=new Float32Array(n),g=new Float32Array(n),b=new Float32Array(n);
-  for(let j=0;j<n;j++)if(sure[j]){wt[j]=1;r[j]=R[j];g[j]=G[j];b[j]=B[j]}
-  const W1=gblur(wt,w,h,s1),R1=gblur(r,w,h,s1),G1=gblur(g,w,h,s1),B1=gblur(b,w,h,s1),W2=gblur(wt,w,h,s1*3),R2=gblur(r,w,h,s1*3),G2=gblur(g,w,h,s1*3),B2=gblur(b,w,h,s1*3);
-  const o=[new Float32Array(n),new Float32Array(n),new Float32Array(n)];
-  for(let j=0;j<n;j++){
-   const t=Math.min(1,W1[j]/.05),a1=W1[j]>1e-5?1/W1[j]:0,a2=W2[j]>1e-5?1/W2[j]:0;
-   o[0][j]=t*R1[j]*a1+(1-t)*(a2?R2[j]*a2:128);o[1][j]=t*G1[j]*a1+(1-t)*(a2?G2[j]*a2:128);o[2][j]=t*B1[j]*a1+(1-t)*(a2?B2[j]*a2:128);
-  }
-  return o;
- };
- const Bl=local(sureB),Fl=local(sureF);
- return{sig:segSig(p),w,h,M,Bd,BR:Bl[0],BG:Bl[1],BB:Bl[2],FR:Fl[0],FG:Fl[1],FB:Fl[2]};
+ for(let j=0;j<n;j++)if(keepM[j]){fgS[j]=1;bgS[j]=0}
+ const dF=geoDist(fgS,L,A,Bb,w,h),dB=geoDist(bgS,L,A,Bb,w,h),f=Math.pow(2,(50-k.rs)/25);
+ for(let j=0;j<n;j++)gray[j]=(.299*R[j]+.587*G[j]+.114*B[j])/255;
+ const nm=new Uint8Array(n);
+ for(let j=0;j<n;j++)nm[j]=(fgS[j]||(!bgS[j]&&dB[j]*f>dF[j]))?1:0;
+ const mask=cleanMask(nm,fgS,w,h),F=new Float32Array(n);
+ for(let j=0;j<n;j++)F[j]=mask[j];
+ const gF=guided(gray,F,w,h,Math.round(2+k.rb/100*5),.0004+k.rb/100*.004),Fl=localColor(shrink(mask,w,h,2),R,G,B,w,h,4);
+ return{sig:segSig(p),w,h,A:gF.a,Bc:gF.b,FR:Fl[0],FG:Fl[1],FB:Fl[2],mask};
 }
 function subjectPass(x,W,H,p){
- const sg=segFor(p),tm=p.tm,Mi=tm.M.inverse(),sw=sg.w,sh=sg.h,d=x.getImageData(0,0,W,H),px=d.data;
- const kx=sw/tm.w,ky=sh/tm.h,ox=tm.w/2,oy=tm.h/2;
+ const sg=segFor(p),tm=p.tm,Mi=tm.M.inverse(),sw=sg.w,sh=sg.h,d=x.getImageData(0,0,W,H),px=d.data,k=p.gk||kdef(p);
+ const kx=sw/tm.w,ky=sh/tm.h,ox=tm.w/2,oy=tm.h/2,gain=3-(k.rb/100)*1.8,thr=.5+Math.min(.35,k.edge*.06);
  for(let Y=0;Y<H;Y++){
   for(let X=0;X<W;X++){
    const i=(Y*W+X)*4,al=px[i+3];if(!al)continue;
    const xp=X+.5,yp=Y+.5,u=(Mi.a*xp+Mi.c*yp+Mi.e+ox)*kx-.5,v=(Mi.b*xp+Mi.d*yp+Mi.f+oy)*ky-.5;
-   const m=bil(sg.M,sw,sh,u,v),bw=bil(sg.Bd,sw,sh,u,v);
-   let a=m;
-   if(bw>.02){
-    const br=bil(sg.BR,sw,sh,u,v),bg=bil(sg.BG,sw,sh,u,v),bb=bil(sg.BB,sw,sh,u,v),fr=bil(sg.FR,sw,sh,u,v),fg=bil(sg.FG,sw,sh,u,v),fb=bil(sg.FB,sw,sh,u,v);
-    const r=px[i],g=px[i+1],b=px[i+2],dr=fr-br,dg=fg-bg,db=fb-bb,den=dr*dr+dg*dg+db*db;
-    if(den>600){
-     let t=((r-br)*dr+(g-bg)*dg+(b-bb)*db)/den;t=t<0?0:t>1?1:t;t=t*t*(3-2*t);
-     a=m*(1-bw)+t*bw;
-     if(a<.98&&a>.02){ // soft edge: replace the mixed-in background color with the subject's own nearby color
-      const kk=Math.min(1,(1-a)*1.1)*bw;
-      px[i]=r+(fr-r)*kk;px[i+1]=g+(fg-g)*kk;px[i+2]=b+(fb-b)*kk;
-     }
-    }
+   const I=(.299*px[i]+.587*px[i+1]+.114*px[i+2])/255;
+   let a=bil(sg.A,sw,sh,u,v)*I+bil(sg.Bc,sw,sh,u,v);
+   a=a<0?0:a>1?1:a;a=(a-thr)*gain+.5;a=a<0?0:a>1?1:a;
+   if(a<.97&&a>.03){
+    const kk=Math.min(1,(1-a)*1.1),r=px[i],g=px[i+1],b=px[i+2];
+    px[i]=r+(bil(sg.FR,sw,sh,u,v)-r)*kk;px[i+1]=g+(bil(sg.FG,sw,sh,u,v)-g)*kk;px[i+2]=b+(bil(sg.FB,sw,sh,u,v)-b)*kk;
    }
    px[i+3]=al*a;
   }
  }
  x.putImageData(d,0,0);
 }
-let rbBrush=null,rbPts=[],rbDown=false;
+let rbBrush=null,rbPts=[],rbDown=false,rbBox0=null;
 function rbRecalc(){
  setLoading(true,'Finding the subject…');
  setTimeout(()=>{try{if(cur&&rbMethod(cur)==='any')segFor(cur)}catch(e){console.error(e)}setLoading(false);schedule();gsRefresh()},40);
@@ -1693,23 +1725,29 @@ function rbRecalc(){
 function syncRB(){
  const k=kr(),mt=cur?rbMethod(cur):'screen';
  $('#gsmeth').value=k.method||'auto';$('#gsscr').hidden=mt!=='screen';$('#gsany').hidden=mt!=='any';
- $('#rbs').value=k.rs;$('#v_rbs').textContent=k.rs;$('#rbb').value=k.rb;$('#v_rbb').textContent=k.rb;
- $('#rbkeep').classList.toggle('on',rbBrush==='k');$('#rbrem').classList.toggle('on',rbBrush==='r');
+ $('#rbauto').checked=k.auto!==false;$('#rbs').value=k.rs;$('#v_rbs').textContent=k.rs;$('#rbb').value=k.rb;$('#v_rbb').textContent=k.rb;
+ $('#rbbox').classList.toggle('on',rbBrush==='b');$('#rbkeep').classList.toggle('on',rbBrush==='k');$('#rbrem').classList.toggle('on',rbBrush==='r');
  $('#gsimg').classList.toggle('brush',!!rbBrush&&mt==='any');
+ $('#rbhint').textContent=rbBrush==='b'?'Drag a box around the person. Everything outside it counts as background.':rbBrush==='k'?'Paint a few strokes on the person: face, hair, clothes.':rbBrush==='r'?'Paint a few strokes on the background, next to the person.':'Pick Person or Background, then paint on the photo.';
  rbOverlay();
 }
 function rbOverlay(){
  const o=$('#rbov'),gi=$('#gsimg'),pr=o.parentElement.getBoundingClientRect(),ir=gi.getBoundingClientRect();
  o.width=Math.max(1,Math.round(pr.width));o.height=Math.max(1,Math.round(pr.height));
  const g=o.getContext('2d'),p=cur;g.clearRect(0,0,o.width,o.height);
- if(!p||!p.tm||!gi.naturalWidth||!p.gk||!(p.gk.strokes||[]).length||rbMethod(p)!=='any')return;
+ if(!p||!p.tm||!gi.naturalWidth||rbMethod(p)!=='any')return;
+ const k=p.gk;if(!k)return;
  const tm=p.tm,sc=Math.hypot(tm.M.a,tm.M.b),ox=ir.left-pr.left,oy=ir.top-pr.top;
+ const scr=(u,v)=>{const q=tm.M.transformPoint({x:u*tm.w-tm.w/2,y:v*tm.h-tm.h/2});return[ox+q.x/tm.W*ir.width,oy+q.y/tm.H*ir.height]};
+ if(k.box){
+  const b=k.box,c=[[b[0],b[1]],[b[2],b[1]],[b[2],b[3]],[b[0],b[3]]].map(q=>scr(q[0],q[1]));
+  g.setLineDash([8,5]);g.lineWidth=2;g.strokeStyle='#3aaef0';g.beginPath();c.forEach((q,i)=>i?g.lineTo(q[0],q[1]):g.moveTo(q[0],q[1]));g.closePath();g.stroke();g.setLineDash([]);
+ }
  g.lineCap='round';g.lineJoin='round';
- for(const s of p.gk.strokes){
+ for(const s of(k.strokes||[])){
   g.strokeStyle=s.t==='k'?'rgba(60,210,100,.5)':'rgba(240,70,70,.5)';g.lineWidth=Math.max(2,2*s.r*tm.w*sc/tm.W*ir.width);
-  g.beginPath();
-  s.p.forEach(([u,v],i)=>{const q=tm.M.transformPoint({x:u*tm.w-tm.w/2,y:v*tm.h-tm.h/2}),X=ox+q.x/tm.W*ir.width,Y=oy+q.y/tm.H*ir.height;i?g.lineTo(X,Y):g.moveTo(X,Y)});
-  if(s.p.length===1)g.lineTo(ox+(tm.M.transformPoint({x:s.p[0][0]*tm.w-tm.w/2,y:s.p[0][1]*tm.h-tm.h/2}).x/tm.W*ir.width)+.1,oy+(tm.M.transformPoint({x:s.p[0][0]*tm.w-tm.w/2,y:s.p[0][1]*tm.h-tm.h/2}).y/tm.H*ir.height));
+  g.beginPath();s.p.forEach(([u,v],i)=>{const q=scr(u,v);i?g.lineTo(q[0],q[1]):g.moveTo(q[0],q[1])});
+  if(s.p.length===1){const q=scr(s.p[0][0],s.p[0][1]);g.lineTo(q[0]+.1,q[1])}
   g.stroke();
  }
 }
@@ -1721,21 +1759,26 @@ $('#gsmeth').onchange=e=>{const k=kw();k.method=e.target.value;rbBrush=null;sync
  $('#rbb').oninput=e=>{kw().rb=+e.target.value;$('#v_rbb').textContent=e.target.value;slow()};
 }
 $('#rbsz').oninput=e=>{$('#v_rbsz').textContent=e.target.value};
-$('#rbkeep').onclick=()=>{rbBrush=rbBrush==='k'?null:'k';syncRB()};
-$('#rbrem').onclick=()=>{rbBrush=rbBrush==='r'?null:'r';syncRB()};
+$('#rbauto').onchange=e=>{kw().auto=e.target.checked;rbRecalc()};
+const rbTool=t=>{rbBrush=rbBrush===t?null:t;syncRB()};
+$('#rbbox').onclick=()=>rbTool('b');$('#rbkeep').onclick=()=>rbTool('k');$('#rbrem').onclick=()=>rbTool('r');
 $('#rbundo').onclick=()=>{const k=kw();if(k.strokes.length){k.strokes.pop();rbRecalc()}};
-$('#rbclr').onclick=()=>{const k=kw();if(k.strokes.length){k.strokes=[];rbRecalc()}};
+$('#rbclr').onclick=()=>{const k=kw();k.strokes=[];k.box=null;rbBrush='k';rbRecalc();syncRB()};
+const rbRel=e=>{const r=e.currentTarget.getBoundingClientRect();return[(e.clientX-r.left)/r.width,(e.clientY-r.top)/r.height]};
 $('#gsimg').addEventListener('pointerdown',e=>{
  if(!rbBrush||!cur||rbMethod(cur)!=='any')return;
- e.preventDefault();rbDown=true;const r=e.currentTarget.getBoundingClientRect();
- rbPts=[[(e.clientX-r.left)/r.width,(e.clientY-r.top)/r.height]];e.currentTarget.setPointerCapture(e.pointerId);
+ e.preventDefault();rbDown=true;rbPts=[rbRel(e)];rbBox0=rbPts[0];e.currentTarget.setPointerCapture(e.pointerId);
 });
 $('#gsimg').addEventListener('pointermove',e=>{
  if(!rbDown)return;
- const r=e.currentTarget.getBoundingClientRect(),q=[(e.clientX-r.left)/r.width,(e.clientY-r.top)/r.height],l=rbPts[rbPts.length-1];
+ const q=rbRel(e),l=rbPts[rbPts.length-1],gi=e.currentTarget,r=gi.getBoundingClientRect(),o=$('#rbov'),g=o.getContext('2d'),pr=o.parentElement.getBoundingClientRect(),ox=r.left-pr.left,oy=r.top-pr.top;
+ if(rbBrush==='b'){
+  rbOverlay();g.setLineDash([8,5]);g.lineWidth=2;g.strokeStyle='#3aaef0';
+  g.strokeRect(ox+Math.min(rbBox0[0],q[0])*r.width,oy+Math.min(rbBox0[1],q[1])*r.height,Math.abs(q[0]-rbBox0[0])*r.width,Math.abs(q[1]-rbBox0[1])*r.height);
+  rbPts=[rbBox0,q];return;
+ }
  if(Math.hypot(q[0]-l[0],q[1]-l[1])>.004){
-  rbPts.push(q);
-  const o=$('#rbov'),g=o.getContext('2d'),pr=o.parentElement.getBoundingClientRect(),ox=r.left-pr.left,oy=r.top-pr.top,a=rbPts[rbPts.length-2];
+  rbPts.push(q);const a=rbPts[rbPts.length-2];
   g.strokeStyle=rbBrush==='k'?'rgba(60,210,100,.5)':'rgba(240,70,70,.5)';g.lineCap='round';g.lineWidth=2*(+$('#rbsz').value/100)*r.width;
   g.beginPath();g.moveTo(ox+a[0]*r.width,oy+a[1]*r.height);g.lineTo(ox+q[0]*r.width,oy+q[1]*r.height);g.stroke();
  }
@@ -1744,8 +1787,14 @@ function rbEnd(){
  if(!rbDown)return;rbDown=false;
  const pts=rbPts;rbPts=[];
  if(!pts.length||!cur||!cur.tm)return;
- const tm=cur.tm,inv=tm.M.inverse(),rOut=+$('#rbsz').value/100,a=inv.transformPoint({x:0,y:0}),b=inv.transformPoint({x:rOut*tm.W,y:0});
- const toSrc=q=>{const s=inv.transformPoint({x:q[0]*tm.W,y:q[1]*tm.H});return[(s.x+tm.w/2)/tm.w,(s.y+tm.h/2)/tm.h]};
+ const tm=cur.tm,inv=tm.M.inverse(),toSrc=q=>{const s=inv.transformPoint({x:q[0]*tm.W,y:q[1]*tm.H});return[(s.x+tm.w/2)/tm.w,(s.y+tm.h/2)/tm.h]};
+ if(rbBrush==='b'){
+  if(pts.length<2||Math.abs(pts[1][0]-pts[0][0])<.04||Math.abs(pts[1][1]-pts[0][1])<.04){rbOverlay();return}
+  const a=pts[0],b=pts[1],c=[[a[0],a[1]],[b[0],a[1]],[b[0],b[1]],[a[0],b[1]]].map(toSrc),cl=v=>Math.max(0,Math.min(1,v));
+  kw().box=[cl(Math.min(...c.map(q=>q[0]))),cl(Math.min(...c.map(q=>q[1]))),cl(Math.max(...c.map(q=>q[0]))),cl(Math.max(...c.map(q=>q[1])))];
+  rbBrush='k';rbRecalc();return;
+ }
+ const rOut=+$('#rbsz').value/100,a=inv.transformPoint({x:0,y:0}),b=inv.transformPoint({x:rOut*tm.W,y:0});
  kw().strokes.push({t:rbBrush,r:Math.hypot(b.x-a.x,b.y-a.y)/tm.w,p:pts.map(toSrc)});
  rbRecalc();
 }
